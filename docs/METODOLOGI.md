@@ -18,7 +18,9 @@ flowchart LR
     E --> G["Tinjau atau ubah preferensi"]
     F --> G
     G --> A
-    E -.-> H["Tahap lanjutan: Revise pascakunjungan dan Retain"]
+    E --> H["Revise: catat hasil pascakunjungan"]
+    H --> I["Retain: masukkan feedback sebagai pengulas baru"]
+    I --> B
 ```
 
 | Tahap | Masukan dan proses | Keluaran dan ukuran |
@@ -29,7 +31,14 @@ flowchart LR
 | Reuse | Satu nilai rata-rata per pengulas untuk setiap tempat dan rombongan. Prior historis merata-ratakan kunjungan per pengulas lintas rombongan, lalu merata-ratakan nilai tiap pengulas. | Hitung jumlah pengulas unik per kandidat. Ambang dukungan terpilih 5. Smoothing tetap 10. |
 | Recommendation | Hitung `(n × rata-rata serupa + k × rata-rata historis) / (n + k)`. Urutkan menurut skor, pengulas serupa, lalu ID terkecil. | Satu tempat atau alasan bukti kurang. Coverage = kombinasi dengan hasil / total. Kandidat tunggal = hasil dengan satu kandidat / kombinasi yang punya hasil. Frekuensi pemenang dan jumlah nama unik dihitung dari hasil yang tersedia. |
 | Ubah preferensi | Bandingkan dua hasil terakhir yang berbeda pada sesi browser. | Jejak sebelum–sesudah menunjukkan pilihan, kasus cocok, kandidat masuk/keluar, skor, dan destinasi. Audit sintetis menghitung pasangan yang berbeda tepat satu jawaban dan memisahkan pergantian nama dari perubahan status dukungan. Pengukuran revisi pengguna nyata memerlukan data penggunaan dengan persetujuan. |
-| Revise dan Retain | Rancangan umpan balik pascakunjungan, validasi, lalu simpan kasus yang layak. | Revise dan Retain pascakunjungan berada pada tahap lanjutan. Ukuran Retain kelak adalah jumlah kasus tervalidasi yang tersimpan dan ditemukan kembali pada pencarian yang sesuai. |
+| Revise | Feedback konsultasi yang menghasilkan rekomendasi mencatat rating keseluruhan, tiga aspek, dan catatan opsional. Aspek bernilai 1 atau 2 diringkas untuk tempat dan tipe rombongan yang sama. | Catatan Revise ditampilkan pada konsultasi berikutnya; kunjungan tidak diverifikasi oleh prototipe dan status “sudah berkunjung” merupakan pernyataan pengguna. |
+| Retain | Satu feedback per konsultasi yang valid disimpan bersama preferensi dan rekomendasi di SQLite lokal (`data/feedback.db`). | Rating menjadi satu pengulas tambahan pada kelompok tempat dan tipe rombongan yang sama. Rata-rata historis Mendeley tetap; kandidat yang baru mencapai ambang minimum dapat mulai direkomendasikan. |
+
+Feedback pengguna hanya muncul setelah konsultasi yang menghasilkan rekomendasi. Penilaian langsung memengaruhi perhitungan berikutnya; kartu dampak membandingkan skor dan peringkat sebelum dan sesudah. Data tersimpan di mesin lokal dan tidak dikirim ke server eksternal. Tombol reset menghapus riwayat konsultasi serta feedback lokal untuk persiapan demo.
+
+Jalur ringkasan agregat (`artifacts/cbr.json`) menggabungkan rating feedback dengan jumlah dan rata-rata kelompok yang sama, tetapi tidak mengubah prior historis Mendeley. Jalur kasus individual (`artifacts/cbr-cases-v4.json`, jika tersedia secara lokal) memberi setiap konsultasi ID pengulas tersendiri. `curated.json` merupakan katalog hasil kurasi manual dan bukan sumber rekomendasi aktif.
+
+Hasil Retain bersifat ilustratif: kunjungan tidak diverifikasi, pengguna yang memberi feedback cenderung mengikuti rekomendasi (bias umpan balik), dan jumlah feedback demo kecil dibanding 46.989 kunjungan aktif di Mendeley. Dampaknya bisa lebih terasa pada kelompok dengan sedikit pengulas, terutama Malang. Feedback pengguna juga bukan sampel independen untuk evaluasi MAE/RMSE.
 
 ## Evaluasi sebelum dan sesudah
 

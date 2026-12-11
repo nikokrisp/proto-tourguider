@@ -8,7 +8,7 @@ Tunjukkan bagaimana preferensi pengguna membatasi kumpulan kasus, bagaimana rati
 
 1. Jalankan Tourguider melalui `./run.command` atau perintah pada README.
 2. Pastikan `/api/health` menunjukkan `evidence_type` **individual**. Jika tertulis **legacy_summary**, halaman masih memakai ringkasan agregat dan belum menampilkan seluruh jejak kasus individual.
-3. Buka halaman utama dan siapkan halaman **Alur CBR** pada tab browser yang sama agar hasil konsultasi dapat dibuka langsung.
+3. Siapkan halaman **Alur CBR** dan **Riwayat** untuk menunjukkan penelusuran serta umpan balik.
 
 ## Demo utama
 
@@ -45,7 +45,15 @@ flowchart LR
 
 **Retrieve** menyaring tempat berdasarkan wilayah dan kategori. **Similarity** memberi nilai 1 pada tipe rombongan yang sama dan 0 pada tipe lain. **Reuse** menghitung rata-rata rating per pengulas, lalu menggabungkan rata-rata kelompok serupa dengan rata-rata historis tempat. Tempat dengan skor tertinggi menjadi hasil. Bila skor seri, sistem memakai jumlah pengulas serupa lalu ID tempat sebagai pemutus seri.
 
-**Revise** dan **Retain** merupakan tahap lanjutan. Versi demo belum meminta pengguna menilai perjalanan setelah kunjungan, sehingga belum mengubah hasil atau menyimpan pengalaman baru sebagai kasus.
+## Demo Revise & Retain
+
+1. Dari hasil rekomendasi, buka tautan **Beri penilaian di Riwayat** atau menu **Riwayat**.
+2. Pada konsultasi Coban Rondo, pilih rating keseluruhan **1**, nilai **Akses = 1**, lalu beri nilai untuk dua aspek lain dan kirim.
+3. Tunjukkan kartu dampak: skor, jumlah pengulas, dan peringkat sebelum serta sesudah. Angka bergantung pada isi database feedback lokal.
+4. Jalankan lagi **Malang → Teman → Air terjun**. Catatan aspek rendah muncul pada hasil; feedback ikut dihitung sebagai satu pengulas tambahan.
+5. Buka **Alur CBR** untuk menjelaskan Retain dan batas data. Tombol reset pada Riwayat menghapus data demo setelah konfirmasi.
+
+Status **individual** pada `/api/health` berarti artefak kasus rinci tersedia; bila statusnya **legacy_summary**, demo tetap bekerja dengan ringkasan agregat. Keduanya mempertahankan prior historis Mendeley. Kunjungan tidak diverifikasi secara otomatis: pengguna menyatakan sendiri bahwa ia sudah berkunjung. Feedback yang terkumpul juga bias karena hanya diminta bagi pengguna yang mengikuti rekomendasi, dan ukuran demo jauh lebih kecil daripada basis Mendeley.
 
 ## Hal yang perlu disampaikan
 
@@ -53,3 +61,4 @@ flowchart LR
 - Jumlah kunjungan dan jumlah pengulas unik berbeda. Kunjungan berulang oleh orang yang sama diringkas agar tidak dihitung sebagai pengulas berbeda.
 - MAE dan RMSE pada laporan mengukur prediksi rating untuk tempat yang pernah dikunjungi. Keduanya tidak membuktikan kepuasan atau relevansi tempat bagi pengguna baru.
 - Beberapa pilihan dapat menghasilkan lebih dari satu kandidat, atau belum menghasilkan kandidat. Cakupan data membatasi keluaran sistem.
+- `curated.json` adalah katalog tempat hasil kurasi manual; rekomendasi aktif memakai dataset rating kunjungan Mendeley. Feedback tersimpan di SQLite lokal dan tidak mengubah prior historis Mendeley.

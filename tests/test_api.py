@@ -36,7 +36,8 @@ def test_bali_volcano_is_disabled():
 def test_html_is_revalidated_and_uses_versioned_script():
     response = client.get("/")
     assert response.headers["cache-control"] == "no-store"
-    assert "/assets/app.js?v=cbr-kasus-4" in response.text
+    assert "/assets/app.js?v=cbr-kasus-7" in response.text
+    assert 'href="/riwayat"' in response.text
 
 
 def test_malang_waterfall_trace_and_support():

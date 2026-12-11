@@ -1,5 +1,6 @@
 import json
 import logging
+import sqlite3
 from pathlib import Path
 from urllib.parse import urlencode
 
@@ -8,6 +9,7 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field
 
+from . import feedback as feedback_store
 from .cases import load_individual
 from .domain import CATEGORIES, DATA_VERSION, MIN_REVIEWERS, MODES, PRIOR_WEIGHT, QUESTIONS, REGIONS
 from .engine import recommend
@@ -50,6 +52,32 @@ class ConsultationRequest(BaseModel):
     answers: dict[str, list[str]] = Field(default_factory=dict, max_length=5)
 
 
+class FeedbackRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    consultation_id: str = Field(min_length=1, max_length=64)
+    rating: int = Field(ge=1, le=5)
+    access: int = Field(ge=1, le=5)
+    group_fit: int = Field(ge=1, le=5)
+    expectation: int = Field(ge=1, le=5)
+    note: str | None = Field(default=None, max_length=280)
+
+
+def run_engine(preferences, extra):
+    if case_index is not None:
+        return case_index.recommend(preferences, extra=extra)
+    result, trace = recommend(catalog, preferences, extra)
+    trace.update(policy_version=DATA_VERSION, evidence_type="legacy_summary")
+    return result, trace
+
+
+def place_standing(trace, place_id):
+    """Peringkat, skor, dan jumlah pengulas satu tempat dalam hasil konsultasi."""
+    for position, item in enumerate(trace.get("ranking", []), 1):
+        if item["id"] == place_id:
+            return position, item["score"], item["count"]
+    return None, None, None
+
+
 def consultation(answers):
     if not catalog:
         raise HTTPException(503, "Katalog wisata belum tersedia.")
@@ -57,11 +85,12 @@ def consultation(answers):
     for key, values in answers.items():
         if key not in valid or len(values) != 1 or values[0] not in valid[key]:
             raise HTTPException(422, "Pilihan konsultasi tidak valid.")
+    extra = feedback_store.extra_ratings()
 
     def available(preferences):
         if case_index is not None:
-            return case_index.has_match(preferences)
-        return recommend(catalog, preferences)[0] is not None
+            return case_index.has_match(preferences, extra)
+        return recommend(catalog, preferences, extra)[0] is not None
 
     def has_match(prefix):
         return any(
@@ -91,12 +120,9 @@ def consultation(answers):
         summary.append({"label": label, "value": choices[value]})
 
     preferences = {key: values[0] for key, values in accepted.items()}
-    if case_index is not None:
-        result, trace = case_index.recommend(preferences)
-    else:
-        result, trace = recommend(catalog, preferences)
-        trace.update(policy_version=DATA_VERSION, evidence_type="legacy_summary")
+    result, trace = run_engine(preferences, extra)
     alternatives = []
+    consultation_id = revise = None
     if result:
         region = REGIONS[result["region"]]
         name = result["name"]
@@ -119,6 +145,8 @@ def consultation(answers):
             operator_url=operator_url,
             reason=f"Ada {trace['reviewer_count']} pengguna berbeda dengan tipe perjalanan yang sama. Skor akhir {trace['score']:.2f} dari 5.",
         )
+        consultation_id = feedback_store.save_consultation(preferences, result, trace)
+        revise = feedback_store.revise_notes(result["id"], preferences["mode"])
     else:
         revised_cat = {**preferences, "category": "all"}
         if revised_cat != preferences and has_match(revised_cat):
@@ -146,14 +174,75 @@ def consultation(answers):
         "status": "recommended" if result else "insufficient_support",
         "answers": accepted, "summary": summary, "recommendation": result,
         "trace": trace, "alternatives": alternatives,
+        "consultation_id": consultation_id, "revise": revise,
     }
+
+
+@app.get("/api/history")
+def history():
+    return {"items": feedback_store.list_history(), "retained_cases": feedback_store.retained_count(),
+            "aspects": feedback_store.ASPECTS, "modes": MODES, "regions": REGIONS, "categories": CATEGORIES}
+
+
+@app.post("/api/feedback")
+def submit_feedback(body: FeedbackRequest):
+    if not catalog:
+        raise HTTPException(503, "Katalog wisata belum tersedia.")
+    record, done = feedback_store.get_consultation(body.consultation_id)
+    if record is None:
+        raise HTTPException(404, "Konsultasi tidak ditemukan.")
+    if done:
+        raise HTTPException(409, "Konsultasi ini sudah diberi penilaian.")
+    preferences = {key: record[key] for key in ("region", "mode", "category")}
+    key = (record["place_id"], record["mode"])
+
+    # Revise: bandingkan hasil sebelum dan sesudah kasus baru disimpan (Retain).
+    extra_before = feedback_store.extra_ratings()
+    extra_after = {**extra_before, key: [*extra_before.get(key, []),
+                                         {"consultation_id": record["id"], "rating": body.rating}]}
+    result_before, trace_before = run_engine(preferences, extra_before)
+    result_after, trace_after = run_engine(preferences, extra_after)
+    rank_before, score_before, reviewers_before = place_standing(trace_before, record["place_id"])
+    rank_after, score_after, reviewers_after = place_standing(trace_after, record["place_id"])
+    impact = {
+        "score_before": score_before, "score_after": score_after,
+        "rank_before": rank_before, "rank_after": rank_after,
+        "reviewers_before": reviewers_before, "reviewers_after": reviewers_after,
+        "winner_after": result_after["name"] if result_after else None,
+    }
+    try:
+        feedback_store.save_feedback(record, body.model_dump(), impact)
+    except sqlite3.IntegrityError as exc:
+        # The primary key makes the one-feedback-per-consultation rule race-safe.
+        raise HTTPException(409, "Konsultasi ini sudah diberi penilaian.") from exc
+    values = body.model_dump()
+    return {
+        **impact,
+        "consultation_id": record["id"], "place": record["place_name"], "place_id": record["place_id"],
+        "preferences": {"region": REGIONS[record["region"]], "mode": MODES[record["mode"]],
+                        "category": CATEGORIES[record["category"]]},
+        "rank_size": len(trace_after.get("ranking", [])),
+        "winner_before": result_before["name"] if result_before else None,
+        "winner_changed": (result_before or {}).get("id") != (result_after or {}).get("id"),
+        "rating": body.rating,
+        "revise_flags": [{"id": aspect, "label": label} for aspect, label in feedback_store.ASPECTS.items()
+                         if values[aspect] <= feedback_store.LOW],
+        "retained_cases": feedback_store.retained_count(),
+    }
+
+
+@app.delete("/api/feedback")
+def reset_feedback():
+    feedback_store.reset()
+    return {"status": "reset", "retained_cases": 0}
 
 
 @app.get("/api/health")
 def health():
     return {"status": "ready" if catalog else "model_missing",
             "version": case_base.get("version"),
-            "evidence_type": "individual" if case_index is not None else "legacy_summary" if catalog else None}
+            "evidence_type": "individual" if case_index is not None else "legacy_summary" if catalog else None,
+            "retained_cases": feedback_store.retained_count()}
 
 
 @app.post("/api/consultations/start")
@@ -181,6 +270,7 @@ def get_catalog():
     if not catalog:
         raise HTTPException(503, "Katalog wisata belum tersedia.")
     min_reviewers = case_index.minimum if case_index is not None else MIN_REVIEWERS
+    extra = feedback_store.extra_ratings()
     items = []
     for place in catalog:
         place_id = place["id"]
@@ -194,6 +284,8 @@ def get_catalog():
             groups = place.get("groups", {})
             mode_counts = {mode: groups.get(mode, {}).get("count", 0) for mode in MODES}
             hist_mean = place.get("historical_mean", 0.0)
+        feedback_counts = {mode: len(extra.get((place_id, mode), [])) for mode in MODES}
+        mode_counts = {mode: count + feedback_counts[mode] for mode, count in mode_counts.items()}
         items.append({
             "id": place_id,
             "name": place["name"],
@@ -203,6 +295,7 @@ def get_catalog():
             "category_label": CATEGORIES.get(category_code, category_code),
             "historical_mean": hist_mean,
             "mode_counts": mode_counts,
+            "feedback_counts": feedback_counts,
             "total_mode_reviewers": sum(mode_counts.values()),
             "address": "Desa Pandesari, Pujon, Kabupaten Malang" if place_id == 897 else addresses.get(place_id),
             "map_url": "https://www.google.com/maps/search/?" + urlencode({"api": 1, "query": f"{place['name']}, {region_label}, Indonesia"}),
@@ -281,6 +374,7 @@ def overview():
             "coverage_after": cov_after,
         },
         "source": CASE_SOURCE,
+        "retained_cases": feedback_store.retained_count(),
     }
 
 
@@ -288,5 +382,6 @@ def overview():
 @app.get("/alur-cbr")
 @app.get("/basis-kasus")
 @app.get("/evaluasi")
+@app.get("/riwayat")
 def index():
     return FileResponse(ROOT / "frontend/index.html", headers={"Cache-Control": "no-store"})

@@ -226,7 +226,9 @@ function renderResult() {
       ${facts.length ? `<section class="result-facts" aria-labelledby="result-facts-title"><h2 id="result-facts-title">Info kunjungan</h2>
         <dl>${facts.map(([label, value]) => `<div><dt>${escapeText(label)}</dt><dd>${escapeText(value)}</dd></div>`).join("")}</dl></section>` : ""}
       <div class="visit-links"><a class="button" href="${escapeText(item.map_url)}" target="_blank" rel="noopener noreferrer">Buka peta ↗</a><a class="button outline" href="${escapeText(item.operator_url ?? item.source)}" target="_blank" rel="noopener noreferrer">${item.operator_url ? "Cek info pengelola" : "Lihat sumber kasus"} ↗</a></div>
-      ${checked ? `<p class="result-note">Sumber diperiksa ${escapeText(checked)}.</p>` : ""}`
+      ${checked ? `<p class="result-note">Sumber diperiksa ${escapeText(checked)}.</p>` : ""}
+      ${reviseBox(state.revise)}
+      ${state.consultation_id ? `<p class="feedback-cta">Konsultasi ini tersimpan di Riwayat. Sudah berkunjung? <a href="/riwayat#k-${escapeText(state.consultation_id)}">Beri penilaian di Riwayat ↗</a></p>` : ""}`
     : `<p>${noResultReason[state.trace.reason] ?? "Belum ada tempat yang memenuhi semua pilihanmu."}</p>
       <div class="visit-links">${state.alternatives.map((option, index) => `<button class="button outline" data-action="alternative" data-index="${index}">${escapeText(option.label)}</button>`).join("")}</div>`}
       <details class="result-preferences"><summary>Preferensi konsultasi</summary><div class="answer-strip chips">${summary(state.summary)}</div></details>
@@ -335,16 +337,176 @@ function flow() {
               <strong>04 · Tinjau hasil (1 rekomendasi utama)</strong>
               <p>Destinasi dengan skor tertinggi dipilih sebagai rekomendasi utama. Jika ada skor yang seri, tempat dengan jumlah pengulas serupa terbanyak didahulukan. Kamu bisa mengecek alasan, contoh rating terdahulu, peta lokasi, atau mengubah preferensi untuk membandingkan hasilnya.</p>
             </li>
+            <li>
+              <strong>05 · Revise (Penilaian setelah berkunjung)</strong>
+              <p>Setelah berkunjung, buka menu <a href="/riwayat">Riwayat</a> lalu beri <strong>bintang 1 sampai 5</strong> dan nilai tiga aspek: akses, kecocokan dengan rombongan, dan kesesuaian dengan harapan. Sistem membandingkan skor dan peringkat sebelum dan sesudah penilaianmu. Aspek bernilai 1 atau 2 menjadi catatan peringatan untuk wisatawan berikutnya dengan tempat dan rombongan yang sama.</p>
+            </li>
+            <li>
+              <strong>06 · Retain (Menyimpan kasus baru)</strong>
+              <p>Penilaian yang lolos validasi (satu penilaian per konsultasi, hanya untuk tempat yang direkomendasikan, nilai 1 sampai 5) disimpan sebagai kasus baru. Satu penilaian dihitung sebagai <strong>satu pengulas baru</strong> pada kelompok tempat dan rombongan itu, sehingga n bertambah 1. Rata-rata historis tempat tetap dari data Mendeley.</p>
+              <p class="cbr-branch" id="retain-count">${trace?.feedback_count ? `${trace.feedback_count} kasus Tourguider ikut menghitung skor hasil terakhirmu.` : "Kasus Tourguider akan ikut dihitung begitu ada penilaian untuk tempat dan rombongan yang sama."}</p>
+            </li>
           </ol>
           <div class="cbr-future">
-            <strong>Tahap lanjutan: Revise & Retain (belum diaktifkan di versi demo)</strong>
-            <p><strong>Revise</strong> adalah meminta penilaian balik setelah kamu selesai berkunjung di lapangan. <strong>Retain</strong> adalah menyimpan pengalaman baru yang terverifikasi ke dalam basis kasus. Keduanya masuk tahap lanjutan karena kepuasan wisata baru valid dinilai setelah liburan selesai, dan data baru perlu validasi agar tidak mengotori data historis yang sudah bersih.</p>
+            <strong>Batas Revise & Retain di prototipe</strong>
+            <p>Kunjungan belum diverifikasi (tombol "Sudah berkunjung" adalah simulasi), dan hanya orang yang mengikuti rekomendasi yang memberi penilaian. Pengaruh satu penilaian kecil dibanding puluhan ribu kasus Mendeley, terutama di Bali. Tempat dengan pengulas sedikit (Malang) lebih cepat berubah.</p>
           </div>
         </section>
         <div class="form-actions cbr-actions"><a class="button" href="${trace ? "/?ubah=1" : "/?mulai=1"}">${trace ? "Ubah preferensi" : "Mulai konsultasi"} ↗</a></div>
       </div>
     </article>
   </section>`;
+}
+
+/* Riwayat dan feedback pascakunjungan (Revise & Retain) */
+let historyData = null;
+let openFeedback = null;
+let resetError = "";
+const lastImpact = {};
+const historyDate = new Intl.DateTimeFormat("id-ID", { dateStyle: "medium", timeStyle: "short" });
+const signed = new Intl.NumberFormat("id-ID", { minimumFractionDigits: 4, maximumFractionDigits: 4, signDisplay: "exceptZero" });
+const fixed4 = new Intl.NumberFormat("id-ID", { minimumFractionDigits: 4, maximumFractionDigits: 4 });
+const starText = (value) => "★".repeat(value) + "☆".repeat(5 - value);
+
+function reviseBox(revise) {
+  if (!revise) return "";
+  const low = revise.low_aspects.map((aspect) => `${escapeText(aspect.label)} dinilai rendah oleh ${aspect.count} dari ${revise.count} pengguna`);
+  return `<section class="revise-box" aria-labelledby="revise-title">
+    <h2 id="revise-title">Catatan dari pengguna Tourguider</h2>
+    <p>${revise.count} pengguna Tourguider dengan tipe rombongan yang sama sudah memberi penilaian setelah berkunjung (rata-rata ${cbrDecimal.format(revise.mean_rating)}/5).</p>
+    ${low.length ? `<ul>${low.map((line) => `<li>${line}</li>`).join("")}</ul>` : "<p>Belum ada aspek yang dinilai rendah.</p>"}
+    ${revise.notes.map((note) => `<blockquote>"${escapeText(note)}"</blockquote>`).join("")}
+  </section>`;
+}
+
+function impactCard(impact, placeName) {
+  const delta = impact.score_after - impact.score_before;
+  const changed = impact.winner_changed ?? (impact.winner_after && impact.winner_after !== placeName);
+  const headId = `impact-${escapeText(impact.consultation_id ?? "baru")}`;
+  return `<section class="impact-card" aria-labelledby="${headId}">
+    <div class="impact-head"><span class="impact-badge">Retain</span><h3 id="${headId}">Dampak feedback</h3></div>
+    <p>Penilaianmu (<span class="stars">${starText(impact.rating)}</span>) disimpan sebagai kasus baru dan langsung ikut dihitung.</p>
+    <dl class="impact-grid">
+      <div><dt>Pengulas serupa</dt><dd>${number.format(impact.reviewers_before)} → <strong>${number.format(impact.reviewers_after)}</strong></dd></div>
+      <div><dt>Skor tempat</dt><dd>${fixed4.format(impact.score_before)} → <strong>${fixed4.format(impact.score_after)}</strong> <span class="impact-delta ${delta < 0 ? "is-down" : delta > 0 ? "is-up" : ""}">(${signed.format(delta)})</span></dd></div>
+      <div><dt>Peringkat</dt><dd>${impact.rank_before ?? "-"} → <strong>${impact.rank_after ?? "-"}</strong>${impact.rank_size ? ` dari ${impact.rank_size}` : ""}</dd></div>
+    </dl>
+    <p class="impact-winner">${changed
+      ? `Rekomendasi untuk preferensi ini sekarang berubah menjadi <strong>${escapeText(impact.winner_after)}</strong>.`
+      : `Rekomendasi untuk preferensi ini tetap <strong>${escapeText(impact.winner_after ?? placeName)}</strong>.`}</p>
+    ${impact.revise_flags?.length ? `<p class="impact-revise"><strong>Revise:</strong> ${impact.revise_flags.map((flag) => escapeText(flag.label)).join(", ")} kamu nilai rendah. Catatan ini akan muncul untuk wisatawan berikutnya dengan rombongan yang sama.</p>` : ""}
+  </section>`;
+}
+
+function feedbackForm(item) {
+  const id = escapeText(item.id);
+  const aspects = Object.entries(historyData.aspects);
+  return `<form class="feedback-form" data-id="${id}" novalidate>
+    <fieldset class="star-field">
+      <legend>Penilaian keseluruhan</legend>
+      <div class="star-input">
+        ${[5, 4, 3, 2, 1].map((value) => `<input type="radio" id="star-${id}-${value}" name="rating" value="${value}" required><label for="star-${id}-${value}" title="${value} bintang"><span aria-hidden="true">★</span><span class="sr-only">${value} bintang</span></label>`).join("")}
+      </div>
+    </fieldset>
+    ${aspects.map(([key, label]) => `<fieldset class="aspect-field">
+      <legend>${escapeText(label)}</legend>
+      <div class="aspect-scale">${[1, 2, 3, 4, 5].map((value) => `<label><input type="radio" name="${key}" value="${value}" required><span>${value}</span></label>`).join("")}</div>
+    </fieldset>`).join("")}
+    <p class="aspect-hint">Skala aspek: 1 sangat buruk, 5 sangat baik.</p>
+    <label class="note-field"><span>Catatan (opsional)</span>
+      <textarea name="note" maxlength="280" rows="3" placeholder="Contoh: jalan menuju lokasi rusak, kurang cocok bawa lansia"></textarea></label>
+    <p class="field-error" role="alert"></p>
+    <div class="form-actions"><button class="button ghost" type="button" data-action="close-feedback">Batal</button><button class="button" type="submit">Kirim penilaian ↗</button></div>
+  </form>`;
+}
+
+function historyCard(item) {
+  const prefs = [historyData.regions[item.region], historyData.modes[item.mode], historyData.categories[item.category]];
+  const impact = lastImpact[item.id] ?? (item.feedback ? { ...item.feedback, consultation_id: item.id } : null);
+  return `<article class="history-card" id="k-${escapeText(item.id)}">
+    <div class="history-card-top">
+      <div><h2>${escapeText(item.place_name)}</h2>
+        <div class="chips">${prefs.map((value) => `<span class="chip">${escapeText(value)}</span>`).join("")}</div></div>
+      <div class="history-meta"><span>${escapeText(historyDate.format(new Date(item.created_at)))}</span><strong>Skor saat itu ${cbrDecimal.format(item.score)}/5</strong></div>
+    </div>
+    ${item.feedback ? `<div class="history-given"><span class="stars" aria-label="${item.feedback.rating} dari 5 bintang">${starText(item.feedback.rating)}</span>
+        <span>${Object.entries(historyData.aspects).map(([key, label]) => `${escapeText(label)} ${item.feedback[key]}/5`).join(" · ")}</span>
+        ${item.feedback.note ? `<blockquote>"${escapeText(item.feedback.note)}"</blockquote>` : ""}</div>
+      ${impactCard(impact, item.place_name)}`
+    : openFeedback === item.id ? feedbackForm(item)
+    : `<div class="history-actions"><span class="history-pending">Belum dinilai</span><button class="button small" type="button" data-action="open-feedback" data-id="${escapeText(item.id)}">Sudah berkunjung, beri penilaian ↗</button></div>`}
+    <div class="history-footer"><button class="nav-link" type="button" data-action="rerun" data-id="${escapeText(item.id)}">Jalankan ulang konsultasi ini ↗</button></div>
+  </article>`;
+}
+
+function renderHistory() {
+  const items = historyData.items;
+  const pendingCount = items.filter((item) => !item.feedback).length;
+  main.innerHTML = `<section class="wrap page-shell history-page">
+    <header class="page-hero">
+      <div class="result-kicker">Revise & Retain</div>
+      <h1>Riwayat konsultasi</h1>
+      <p class="page-subtitle">Sudah berkunjung ke tempat yang direkomendasikan? Beri bintang dan nilai tiga aspek perjalananmu. Penilaian disimpan sebagai kasus baru (Retain), skor tempat dihitung ulang, dan aspek yang dinilai rendah menjadi catatan bagi wisatawan berikutnya (Revise).</p>
+    </header>
+    <div class="kpi-grid history-kpi">
+      <div class="kpi-card"><span>Konsultasi tersimpan</span><strong>${number.format(items.length)}</strong><small>Hanya konsultasi yang menghasilkan rekomendasi</small></div>
+      <div class="kpi-card"><span>Menunggu penilaian</span><strong>${number.format(pendingCount)}</strong><small>1 penilaian per konsultasi</small></div>
+      <div class="kpi-card"><span>Kasus Tourguider (Retain)</span><strong>${number.format(historyData.retained_cases)}</strong><small>Ikut dihitung di samping data Mendeley</small></div>
+    </div>
+    ${items.length ? `<div class="history-cards">${items.map(historyCard).join("")}</div>`
+      : `<div class="question-card history-empty"><p>Belum ada riwayat. Jalankan konsultasi dulu, lalu kembali ke sini setelah berkunjung.</p><a class="button" href="/?mulai=1">Mulai konsultasi ↗</a></div>`}
+    ${items.length ? `<div class="history-reset"><p>Sebelum demo, bersihkan data uji agar skor kembali ke data Mendeley murni.</p>
+      ${resetError ? `<p class="field-error" role="alert">${escapeText(resetError)}</p>` : ""}
+      <button class="button outline small" type="button" data-action="reset-feedback">Reset data feedback</button></div>` : ""}
+  </section>`;
+}
+
+async function historyView() {
+  main.innerHTML = '<p class="loading" role="status">Memuat riwayat konsultasi…</p>';
+  try {
+    const response = await fetch("/api/history");
+    if (!response.ok) throw new Error("Gagal memuat riwayat");
+    historyData = await response.json();
+    renderHistory();
+    const target = location.hash && document.getElementById(location.hash.slice(1));
+    if (target) target.scrollIntoView({ block: "start" });
+  } catch {
+    main.innerHTML = '<section class="wrap error-box"><p role="alert">Riwayat belum bisa dimuat. Coba muat ulang halaman.</p></section>';
+  }
+}
+
+async function submitFeedback(form) {
+  const data = new FormData(form);
+  const error = form.querySelector(".field-error");
+  const fields = ["rating", ...Object.keys(historyData.aspects)];
+  if (fields.some((key) => !data.get(key))) {
+    error.textContent = "Isi bintang dan ketiga aspek terlebih dahulu.";
+    return;
+  }
+  const body = { consultation_id: form.dataset.id, note: (data.get("note") || "").trim() || null };
+  for (const key of fields) body[key] = Number(data.get(key));
+  for (const button of form.querySelectorAll("button")) button.disabled = true;
+  try {
+    const response = await fetch("/api/feedback", {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
+    });
+    if (!response.ok) {
+      const detail = (await response.json().catch(() => ({}))).detail;
+      throw new Error(typeof detail === "string" ? detail : "Penilaian belum bisa dikirim.");
+    }
+    const impact = await response.json();
+    lastImpact[impact.consultation_id] = impact;
+    openFeedback = null;
+    const refreshed = await fetch("/api/history");
+    if (refreshed.ok) historyData = await refreshed.json();
+    renderHistory();
+    document.getElementById(`k-${impact.consultation_id}`)?.scrollIntoView({ block: "start", behavior: "smooth" });
+    const live = document.querySelector("#announcement");
+    if (live) live.textContent = `Penilaian tersimpan. Skor ${impact.place} sekarang ${fixed4.format(impact.score_after)}.`;
+  } catch (err) {
+    error.textContent = err.message;
+    for (const button of form.querySelectorAll("button")) button.disabled = false;
+  }
 }
 
 let catalogData = null;
@@ -532,6 +694,11 @@ document.addEventListener("input", (event) => {
 });
 
 document.addEventListener("submit", (event) => {
+  if (event.target.classList.contains("feedback-form")) {
+    event.preventDefault();
+    submitFeedback(event.target);
+    return;
+  }
   if (event.target !== main.querySelector("form")) return;
   event.preventDefault();
   const choice = new FormData(event.target).get("choice");
@@ -570,6 +737,35 @@ document.addEventListener("click", (event) => {
       main.focus();
     }
   }
+  if (action === "open-feedback" || action === "close-feedback") {
+    openFeedback = action === "open-feedback" ? trigger.dataset.id : null;
+    const id = trigger.dataset.id ?? trigger.closest(".history-card")?.id.slice(2);
+    renderHistory();
+    const card = id && document.getElementById(`k-${id}`);
+    card?.querySelector(openFeedback ? ".star-input input" : "button")?.focus({ preventScroll: true });
+    card?.scrollIntoView({ block: "nearest" });
+  }
+  if (action === "reset-feedback" && confirm("Hapus semua riwayat dan penilaian? Skor akan kembali ke data Mendeley murni.")) {
+    trigger.disabled = true;
+    fetch("/api/feedback", { method: "DELETE" }).then(async (response) => {
+      if (!response.ok) throw new Error("Riwayat belum bisa direset. Coba lagi.");
+      for (const key of Object.keys(lastImpact)) delete lastImpact[key];
+      openFeedback = null;
+      resetError = "";
+      historyView();
+    }).catch((error) => {
+      resetError = error.message;
+      historyView();
+    });
+  }
+  if (action === "rerun") {
+    const entry = historyData?.items.find((item) => item.id === trigger.dataset.id);
+    if (entry) {
+      draft = { region: [entry.region], mode: [entry.mode], category: [entry.category] };
+      window.history.pushState({}, "", "/");
+      request("answer", draft);
+    }
+  }
   if (action === "filter-region") {
     catalogFilter.region = trigger.dataset.region;
     for (const pill of main.querySelectorAll('[data-action="filter-region"]')) {
@@ -587,6 +783,7 @@ const params = new URLSearchParams(location.search);
 if (location.pathname === "/alur-cbr") flow();
 else if (location.pathname === "/basis-kasus") catalogView();
 else if (location.pathname === "/evaluasi") evaluationView();
+else if (location.pathname === "/riwayat") historyView();
 else if (params.has("ubah") && (state = savedResult())) revise(0);
 else if (params.has("mulai") || params.has("ubah")) { draft = {}; request("start"); }
 else home();

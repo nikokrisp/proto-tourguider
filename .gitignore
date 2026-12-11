@@ -28,3 +28,4 @@ artifacts/evaluation-before-audit.json
 # Basis kasus individual lokal berisi referensi pengulas internal
 artifacts/cbr-cases-v4.json
 artifacts/.cbr-cases-v4.*
+data/feedback.db

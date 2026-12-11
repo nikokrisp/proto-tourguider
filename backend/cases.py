@@ -81,16 +81,25 @@ class CaseIndex:
                  or (category == "nature" and place["category"] == "waterfall"))
         ]
 
-    def has_match(self, answers):
-        return any(self.support.get((place["id"], answers["mode"]), 0) >= self.minimum
-                   for place in self.candidates(answers))
+    def has_match(self, answers, extra=None):
+        extra = extra or {}
+        mode = answers["mode"]
+        return any(self.support.get((place["id"], mode), 0) + len(extra.get((place["id"], mode), []))
+                   >= self.minimum for place in self.candidates(answers))
 
-    def evidence(self, place_id, mode):
+    def evidence(self, place_id, mode, extra=None):
         reviewers = self.by_place[place_id].get(mode, {})
         ratings = {key: mean(visit.rating for visit in visits) for key, visits in reviewers.items()}
+        # Kasus Tourguider (Retain): tiap feedback adalah satu pengulas baru dengan kunci terpisah.
+        for index, item in enumerate((extra or {}).get((place_id, mode), [])):
+            if isinstance(item, dict):
+                reviewer_id, rating = item["consultation_id"], item["rating"]
+            else:  # Backward compatibility for callers that provide rating-only fixtures.
+                reviewer_id, rating = f"fixture-{index}", item
+            ratings[f"tg:{reviewer_id}"] = rating
         return reviewers, ratings
 
-    def recommend(self, answers, *, examples=True):
+    def recommend(self, answers, *, examples=True, extra=None):
         mode = answers["mode"]
         candidates = []
         reviewers_seen, reviewers_matched = set(), set()
@@ -100,16 +109,24 @@ class CaseIndex:
             for reviewers in self.by_place[place_id].values():
                 reviewers_seen.update(reviewers)
                 total += sum(map(len, reviewers.values()))
-            reviewers, ratings = self.evidence(place_id, mode)
-            visits = sum(map(len, reviewers.values()))
+            for (feedback_place, _feedback_mode), entries in (extra or {}).items():
+                if feedback_place == place_id:
+                    total += len(entries)
+                    for index, item in enumerate(entries):
+                        consultation_id = item["consultation_id"] if isinstance(item, dict) else f"fixture-{index}"
+                        reviewers_seen.add(f"tg:{consultation_id}")
+            reviewers, ratings = self.evidence(place_id, mode, extra)
+            added = len(ratings) - len(reviewers)
+            visits = sum(map(len, reviewers.values())) + added
             matched += visits
-            reviewers_matched.update(reviewers)
+            reviewers_matched.update(ratings)
             n = len(ratings)
             similar_mean = mean(ratings.values()) if n else None
             prior = self.priors[place_id]
             eligible = n >= self.minimum
             candidates.append({
                 "id": place_id, "name": place["name"], "count": n, "visit_count": visits,
+                "feedback_count": added,
                 "similar_mean": similar_mean, "historical_mean": prior,
                 "status": "eligible" if eligible else "below_support" if n else "no_matching_cases",
                 "score": (n * similar_mean + self.prior_weight * prior) / (n + self.prior_weight)
@@ -133,7 +150,7 @@ class CaseIndex:
 
         winner = ranking[0]
         place = self.places[winner["id"]]
-        reviewers, ratings = self.evidence(place["id"], mode)
+        reviewers, ratings = self.evidence(place["id"], mode, extra)
         evidence = []
         if examples:
             selected = sorted(
@@ -149,7 +166,7 @@ class CaseIndex:
             } for index, visit in enumerate(selected, 1)]
         trace.update(reviewer_count=winner["count"], winner_visit_count=winner["visit_count"],
                      similar_mean=winner["similar_mean"], historical_mean=winner["historical_mean"],
-                     score=winner["score"], examples=evidence,
+                     score=winner["score"], examples=evidence, feedback_count=winner["feedback_count"],
                      similar_sum=winner["count"] * winner["similar_mean"])
         return {
             "id": place["id"], "name": place["name"], "region": place["region"],
